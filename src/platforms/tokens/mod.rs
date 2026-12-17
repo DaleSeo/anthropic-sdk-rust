@@ -74,7 +74,7 @@ impl Tokens {
             Source::OneIdentity(cache) => Arc::clone(cache),
             // A cache for keys fetches in this task. It serves this request alone, so that no
             // other caller's fetch hears of a rejection.
-            Source::OfCaller(source) => TokenCache::for_keys(source.clone()),
+            Source::OfCaller(source) => TokenCache::for_platform_keys(source.clone()),
         };
         let lease = cache.lease(client).await.map_err(|error| {
             let (transient, error) = match error.downcast_ref() {

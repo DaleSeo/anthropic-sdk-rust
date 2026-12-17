@@ -40,7 +40,7 @@ pub(super) const REFRESH_BLOCKING: Duration = Duration::from_secs(30);
 /// The minimum time between early refreshes.
 const REFRESH_BACKOFF: Duration = Duration::from_secs(5);
 
-/// How long a refresh may take, unless it is for a login or a platform.
+/// How long a call to the source may take, unless it is for a login or a platform.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How much longer than the client's timeout those may take. A short limit could lose a login's
@@ -75,6 +75,8 @@ enum Scope {
     Checked(fn(&str) -> Result<(), SharedError>),
     /// API keys, fetched for every request.
     Keys,
+    /// Tokens from a platform's token provider, fetched for every request.
+    PlatformKeys,
 }
 
 /// A token to send.
@@ -134,6 +136,11 @@ impl TokenCache {
         Self::scoped(source, Scope::Keys)
     }
 
+    #[allow(dead_code, reason = "only the platform features use it")]
+    pub(crate) fn for_platform_keys(source: impl Credentials) -> Arc<Self> {
+        Self::scoped(source, Scope::PlatformKeys)
+    }
+
     fn scoped(source: impl Credentials, scope: Scope) -> Arc<Self> {
         Arc::new(Self::unshared(source, scope))
     }
@@ -153,7 +160,7 @@ impl TokenCache {
     }
 
     pub(crate) fn has_keys(&self) -> bool {
-        matches!(self.scope, Scope::Keys)
+        matches!(self.scope, Scope::Keys | Scope::PlatformKeys)
     }
 
     /// Returns this cache if it is valid for `base_url`, or else a new one with the same source,
@@ -200,7 +207,7 @@ impl TokenCache {
 
     /// Calls the source for this request alone.
     async fn own_token(&self, client: &Client) -> Answer {
-        let mut token = fetch(&self.source, TokenRequest::new(client)).await?;
+        let mut token = self.fetch_own(TokenRequest::new(client)).await?;
         // The source may have cached a token that the API rejected.
         let is_refused = self.state().is_refused(&token);
         if is_refused {
@@ -208,10 +215,23 @@ impl TokenCache {
                 refused: Some(token),
                 ..TokenRequest::new(client)
             };
-            token = fetch(&self.source, request).await?;
+            token = self.fetch_own(request).await?;
         }
         self.store(&token, is_refused);
         Ok(token)
+    }
+
+    /// Calls the source for one request. Only the request's deadline limits a platform's provider.
+    async fn fetch_own(&self, request: TokenRequest) -> Answer {
+        if matches!(self.scope, Scope::PlatformKeys) {
+            return fetch(&self.source, request).await;
+        }
+        let sleep = request.client().async_sleep();
+        with_deadline(fetch(&self.source, request), &sleep, REFRESH_TIMEOUT)
+            .await
+            .unwrap_or_else(|DeadlinePassed| {
+                Err(Arc::new(CallError::attempt_timeout("", REFRESH_TIMEOUT)) as _)
+            })
     }
 
     /// Returns the current token, or waits for a refresh.

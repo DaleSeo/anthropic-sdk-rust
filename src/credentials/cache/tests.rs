@@ -318,6 +318,52 @@ async fn a_source_that_never_answers_is_called_again() {
     assert_eq!(token(&cache).await, "token");
 }
 
+/// A source whose first `answers` calls return `token`, which lives for `lifetime`, and whose later
+/// calls never answer.
+fn answering(answers: usize, lifetime: Duration) -> impl Credentials {
+    let asked = Arc::new(AtomicUsize::new(0));
+    move || {
+        let answers_now = asked.fetch_add(1, Ordering::SeqCst) < answers;
+        async move {
+            if !answers_now {
+                std::future::pending::<()>().await;
+            }
+            Ok::<_, BoxError>(AccessToken::new("token").expires_in(lifetime))
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_called_for_one_request_has_as_long_as_a_refresh() {
+    let client = with_sleep(sleep_fn(tokio::time::sleep));
+    let keys = TokenCache::for_keys(answering(0, Duration::ZERO));
+    // The first token is for one request, so the next request calls the source again.
+    let one_request = TokenCache::new(answering(1, Duration::ZERO));
+    // The source returns the rejected key again, and is called once more.
+    let refused = TokenCache::for_keys(answering(2, Duration::ZERO));
+    let lease = refused.lease(&client).await.expect("a key");
+    refused.refuse(&lease.token);
+    for cache in [keys, one_request, refused] {
+        let asked_at = tokio::time::Instant::now();
+        let lease = tokio::time::timeout(Duration::from_secs(600), cache.lease(&client));
+        let error = lease.await.expect("an answer").err();
+        assert!(crate::credentials::is_timeout(&*error.expect("no token")));
+        assert_eq!(asked_at.elapsed().as_secs(), REFRESH_TIMEOUT.as_secs());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_platform_token_provider_has_as_long_as_its_request() {
+    let late = REFRESH_TIMEOUT + Duration::from_secs(10);
+    let cache = TokenCache::for_platform_keys(move || async move {
+        tokio::time::sleep(late).await;
+        Ok::<_, BoxError>("token")
+    });
+    let client = with_sleep(sleep_fn(tokio::time::sleep));
+    let lease = cache.lease(&client).await.expect("a token");
+    assert_eq!(lease.token.value(), "token");
+}
+
 #[cfg(feature = "rt-tokio")]
 #[test]
 fn a_refresh_starts_again_after_its_runtime_ended() {
