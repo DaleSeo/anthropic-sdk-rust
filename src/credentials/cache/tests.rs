@@ -337,7 +337,7 @@ fn answering(answers: usize, lifetime: Duration) -> impl Credentials {
 async fn a_source_called_for_one_request_has_as_long_as_a_refresh() {
     let client = with_sleep(sleep_fn(tokio::time::sleep));
     let keys = TokenCache::for_keys(answering(0, Duration::ZERO));
-    // The first token is for one request, so the next request calls the source again.
+    // The first token is for one request, so the same request calls the source again.
     let one_request = TokenCache::new(answering(1, Duration::ZERO));
     // The source returns the rejected key again, and is called once more.
     let refused = TokenCache::for_keys(answering(2, Duration::ZERO));

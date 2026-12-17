@@ -44,3 +44,22 @@ async fn a_shared_token_that_a_dropped_call_asked_for_is_used_only_if_still_vali
         assert_eq!(lease.token.value(), used, "{pause:?} {expiry:?}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_token_provider_has_as_long_as_its_request() {
+    let late = Duration::from_secs(180);
+    let tokens = Tokens::provided(move || async move {
+        sleep(late).await;
+        std::io::Result::Ok("token")
+    });
+    let client = Client::builder()
+        .without_auth()
+        .http_client(MockHttpClient::new())
+        .async_sleep(TokioSleep::new())
+        .build()
+        .unwrap();
+
+    let (lease, _) = tokens.lease(&client).await.unwrap();
+
+    assert_eq!(lease.token.value(), "token");
+}
