@@ -88,7 +88,7 @@ fn a_token_is_saved_in_the_shared_format() {
     let token = AccessToken::new("s3cret").expires_at(expiry);
     let credentials = StoredCredentials::default().with_new_token(&token, None);
     assert!(!format!("{credentials:?}").contains("s3cret"));
-    credentials.save(&path).expect("saved");
+    credentials.save_if(&path, || Ok(true)).expect("saved");
     assert_eq!(
         json_in(&path),
         json!({
@@ -99,7 +99,11 @@ fn a_token_is_saved_in_the_shared_format() {
         })
     );
     #[cfg(unix)]
-    for (path, mode) in [(store.path("new"), 0o700), (path, 0o600)] {
+    for (path, mode) in [
+        (store.path("new"), 0o700),
+        (store.path("new/p.json.lock"), 0o600),
+        (path, 0o600),
+    ] {
         use std::os::unix::fs::PermissionsExt as _;
 
         let permissions = fs::metadata(path).expect("it").permissions();
@@ -120,7 +124,7 @@ fn fields_that_the_client_does_not_read_are_kept_whatever_their_type() {
     });
     let path = store.write("p.json", &file);
     let loaded = StoredCredentials::load(&path).expect("credentials");
-    loaded.save(&path).expect("saved");
+    loaded.save_if(&path, || Ok(true)).expect("saved");
     assert_eq!(json_in(&path), file);
 }
 
@@ -131,7 +135,16 @@ fn a_link_is_replaced_rather_than_written_through() {
     let keys = store.write("keys", "ssh-ed25519 AAAA");
     let link = store.path("cache.json");
     std::os::unix::fs::symlink(&keys, &link).expect("a link");
-    saved("t").save(&link).expect("saved");
+    saved("t").save_if(&link, || Ok(true)).expect("saved");
     assert_eq!(fs::read_to_string(&keys).expect("it"), "ssh-ed25519 AAAA");
     assert_eq!(json_in(&link)["access_token"], "t");
+}
+
+#[test]
+fn a_file_that_cannot_be_locked_is_still_saved() {
+    let store = Store::new();
+    let path = store.path("p.json");
+    fs::create_dir(store.path("p.json.lock")).expect("a directory");
+    saved("t").save_if(&path, || Ok(true)).expect("saved");
+    assert_eq!(json_in(&path)["access_token"], "t");
 }

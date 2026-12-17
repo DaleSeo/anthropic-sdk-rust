@@ -161,11 +161,12 @@ impl Login {
     /// was used (the user logged out or in again, or another program refreshed the login).
     pub(super) fn save(&self, refreshed: Refreshed) -> Result<(), SignInError> {
         let file = self.real_file();
-        let saved = match StoredCredentials::load(&file) {
-            Ok(now) if now.refresh_token() == refreshed.spent => refreshed.credentials.save(&file),
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+        let unchanged = || match StoredCredentials::load(&file) {
+            Ok(now) => Ok(now.refresh_token() == refreshed.spent),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
         };
+        let saved = refreshed.credentials.save_if(&file, unchanged);
         saved.map_err(|error| {
             *self.unsaved() = Some(refreshed);
             // No request may be left to return the error.

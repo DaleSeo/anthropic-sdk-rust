@@ -1,0 +1,3 @@
+fix(client): do not overwrite a login that is saved while a refreshed one is written
+
+After a refresh, the client checked the credentials file and then wrote the new tokens, so a program that changed the file in between lost its change: a new login was overwritten, and a file that a logout had removed came back. The client now writes the new tokens to a temporary file first, and checks the credentials file just before the temporary file replaces it. For the check and the replacement it holds an exclusive lock on `<credentials file>.lock`, a file that it creates in the same directory, so a program that takes this lock before it changes the credentials file cannot lose its change. The token cache of a workload identity is written the same way.

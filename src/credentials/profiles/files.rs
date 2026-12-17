@@ -70,15 +70,57 @@ fn check_permissions(_: &fs::File, _: &Path, _: Access) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes a file atomically, for its owner alone. A symlink is replaced, because it could point
-/// at any file. A caller that has read the target as credentials passes the target's path.
-pub(super) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    AtomicWrite::new(path)
-        .and_then(|pending| pending.commit(bytes))
-        .map_err(|error| with_path(error, "write", path))
+/// Writes a file atomically, for its owner alone, if `unchanged` returns true under the file's
+/// lock. A symlink is replaced, because it could point at any file. A caller that has read the
+/// target as credentials passes the target's path.
+pub(super) fn write_if(
+    path: &Path,
+    bytes: &[u8],
+    unchanged: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<()> {
+    let failed = |error| with_path(error, "write", path);
+    let pending = AtomicWrite::new(path)
+        .and_then(|mut pending| {
+            pending.file.write_all(bytes)?;
+            pending.file.sync_all()?;
+            Ok(pending)
+        })
+        .map_err(failed)?;
+    // The check comes last, so that a program that takes no lock has little time to change the
+    // file before it is replaced.
+    let _lock = lock(path);
+    if unchanged()? {
+        pending.commit(bytes).map_err(failed)?;
+    }
+    Ok(())
 }
 
-/// Checks that [`write()`] can be expected to succeed.
+/// Takes the lock that programs hold while they check and change `path`: an exclusive lock on
+/// the file `<path>.lock`. Returns `None` if that file cannot be locked.
+fn lock(path: &Path) -> Option<fs::File> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let mut file = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        file.mode(0o600);
+    }
+    let file = file.write(true).create(true).truncate(false).open(&name);
+    file.and_then(|file| file.lock().map(|()| file))
+        .inspect_err(|error| {
+            tracing::debug!(
+                target: "anthropic::credentials",
+                %error,
+                path = %path.display(),
+                "could not lock the credentials file, so it is written without the lock"
+            );
+        })
+        .ok()
+}
+
+/// Checks that [`write_if()`] can be expected to succeed.
 pub(in crate::credentials) fn check_writable(path: &Path) -> io::Result<()> {
     // A file can be mounted read-only in a writable directory.
     match fs::OpenOptions::new().write(true).open(path) {
@@ -123,9 +165,8 @@ impl AtomicWrite {
         })
     }
 
-    fn commit(mut self, bytes: &[u8]) -> io::Result<()> {
-        self.file.write_all(bytes)?;
-        self.file.sync_all()?;
+    /// Replaces the file with the temporary file, to which the caller has written `bytes`.
+    fn commit(self, bytes: &[u8]) -> io::Result<()> {
         match fs::rename(&self.temporary, &self.path) {
             // A bind-mounted file cannot be replaced, so it is written in place.
             Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {

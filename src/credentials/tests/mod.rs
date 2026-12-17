@@ -10,8 +10,9 @@ mod search;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{Value, json};
@@ -175,14 +176,52 @@ async fn ask(client: &Client) -> Result<Value, CallError> {
     client.get("/v1/models").await
 }
 
-fn issue(mock: &MockHttpClient, token: &str) {
+fn issued(token: &str) -> String {
     let issued = json!({
         "token_type": "Bearer",
         "access_token": token,
         "refresh_token": format!("refresh-of-{token}"),
         "expires_in": 3600,
     });
-    mock.push_json(200, issued.to_string());
+    issued.to_string()
+}
+
+fn issue(mock: &MockHttpClient, token: &str) {
+    mock.push_json(200, issued(token));
+}
+
+/// Issues `token` while another program holds the lock of the credentials file. Once the client
+/// has the file's new contents ready, that program makes `change` and unlocks the file.
+fn issue_while_locked(
+    mock: &MockHttpClient,
+    store: &Arc<Store>,
+    token: &str,
+    change: impl FnOnce(&Store) + Send + 'static,
+) -> thread::JoinHandle<()> {
+    let lock = fs::File::create(store.path("credentials/default.json.lock")).expect("a file");
+    lock.lock().expect("a lock");
+    let (answered, token_request) = mpsc::channel();
+    let issued = issued(token);
+    mock.push_handler(move |_request, _options| async move {
+        answered.send(()).expect("the other program");
+        Ok(http::Response::new(issued.into()))
+    });
+    let store = Arc::clone(store);
+    thread::spawn(move || {
+        let patience = Duration::from_secs(10);
+        token_request.recv_timeout(patience).expect("a request");
+        let deadline = Instant::now() + patience;
+        let is_ready = || {
+            let mut files = fs::read_dir(store.path("credentials")).expect("a directory");
+            files.any(|file| file.expect("a file").path().extension() == Some("tmp".as_ref()))
+        };
+        while !is_ready() {
+            assert!(Instant::now() < deadline, "the client did not wait");
+            thread::sleep(Duration::from_millis(1));
+        }
+        change(&store);
+        drop(lock);
+    })
 }
 
 fn answer(mock: &MockHttpClient) {

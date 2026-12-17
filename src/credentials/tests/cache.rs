@@ -140,6 +140,21 @@ async fn a_workload_profile_replaces_an_unusable_token() {
 }
 
 #[tokio::test]
+async fn a_token_does_not_replace_a_login_that_is_saved_under_the_lock() {
+    let store = Arc::new(Store::new());
+    let mock = MockHttpClient::new();
+    store.workload(json!({}));
+    let other = issue_while_locked(&mock, &store, "issued", |store| {
+        store.tokens("of a login", "refresh-1", 3600);
+    });
+    answer(&mock);
+    ask(&store.client(&mock)).await.expect("an answer");
+    other.join().expect("the other program");
+    assert_eq!(last_token(&mock).as_deref(), Some("issued"));
+    assert_eq!(store.credentials()["refresh_token"], "refresh-1");
+}
+
+#[tokio::test]
 async fn a_workload_profile_caches_its_token_at_its_credentials_path() {
     let store = Store::new();
     let mock = MockHttpClient::new();
