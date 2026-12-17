@@ -60,11 +60,14 @@ impl ClientBuilder {
     /// client's [middleware](crate::middleware), default query parameters and default headers,
     /// except `user-agent`.
     ///
-    /// A refresh does not overwrite a new login, or bring back a credentials file that a logout
-    /// removed. While the client checks and replaces a credentials file, it holds an exclusive lock
-    /// on `<credentials file>.lock`, a file that it creates in the same directory. A program that
-    /// changes the credentials file without this lock can still lose its change, if it makes the
-    /// change between the check and the replacement.
+    /// Before the client replaces a credentials file with refreshed tokens, it checks that the file
+    /// still has the refresh token that it used. It leaves the file as it is if the file is missing
+    /// or has another refresh token, as after a logout or a new login. For the check and the
+    /// replacement, the client holds an exclusive lock on `<credentials file>.lock`, a file that
+    /// it creates in the same directory. It waits up to five seconds for a program that holds this
+    /// lock. If it cannot open or lock that file in this time, it writes the credentials file
+    /// without the lock. A login or a logout between the check and the replacement is lost if the
+    /// client wrote without the lock, or if the other program does not take it.
     ///
     /// `build` reads the profile with blocking I/O. It returns [`ConfigError::Credentials`] if the
     /// profile is missing, unreadable or invalid, or if `ANTHROPIC_CONFIG_DIR` is a relative path.

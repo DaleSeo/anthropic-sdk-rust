@@ -10,9 +10,8 @@ mod search;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{Value, json};
@@ -25,7 +24,10 @@ use super::{
 use crate::{
     CallError, Client, ClientBuilder,
     error::RequestError,
-    transport::mock::{InstantSleep, MockHttpClient, RecordedRequest},
+    transport::{
+        mock::{InstantSleep, MockHttpClient, RecordedRequest},
+        sleep_fn,
+    },
 };
 
 const RULE: &str = "fdrl_1";
@@ -176,52 +178,45 @@ async fn ask(client: &Client) -> Result<Value, CallError> {
     client.get("/v1/models").await
 }
 
-fn issued(token: &str) -> String {
+fn issue(mock: &MockHttpClient, token: &str) {
     let issued = json!({
         "token_type": "Bearer",
         "access_token": token,
         "refresh_token": format!("refresh-of-{token}"),
         "expires_in": 3600,
     });
-    issued.to_string()
+    mock.push_json(200, issued.to_string());
 }
 
-fn issue(mock: &MockHttpClient, token: &str) {
-    mock.push_json(200, issued(token));
-}
-
-/// Issues `token` while another program holds the lock of the credentials file. Once the client
-/// has the file's new contents ready, that program makes `change` and unlocks the file.
-fn issue_while_locked(
-    mock: &MockHttpClient,
+/// Locks the credentials file as another program does, and returns a client of the profile
+/// `default`. When the client waits for the lock, a task makes `change` and unlocks the file.
+fn client_beside_lock_holder(
     store: &Arc<Store>,
-    token: &str,
+    mock: &MockHttpClient,
     change: impl FnOnce(&Store) + Send + 'static,
-) -> thread::JoinHandle<()> {
+) -> Client {
     let lock = fs::File::create(store.path("credentials/default.json.lock")).expect("a file");
     lock.lock().expect("a lock");
-    let (answered, token_request) = mpsc::channel();
-    let issued = issued(token);
-    mock.push_handler(move |_request, _options| async move {
-        answered.send(()).expect("the other program");
-        Ok(http::Response::new(issued.into()))
-    });
-    let store = Arc::clone(store);
-    thread::spawn(move || {
-        let patience = Duration::from_secs(10);
-        token_request.recv_timeout(patience).expect("a request");
-        let deadline = Instant::now() + patience;
-        let is_ready = || {
-            let mut files = fs::read_dir(store.path("credentials")).expect("a directory");
-            files.any(|file| file.expect("a file").path().extension() == Some("tmp".as_ref()))
-        };
-        while !is_ready() {
-            assert!(Instant::now() < deadline, "the client did not wait");
-            thread::sleep(Duration::from_millis(1));
-        }
-        change(&store);
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let (holder, waited_for) = (Arc::clone(store), Arc::clone(&waiting));
+    tokio::spawn(async move {
+        waited_for.notified().await;
+        change(&holder);
         drop(lock);
-    })
+    });
+    let sleep = sleep_fn(move |wait: Duration| async move {
+        // Only a wait for the lock is this short. A timeout does not end.
+        if wait > Duration::from_secs(1) {
+            return std::future::pending().await;
+        }
+        waiting.notify_one();
+        tokio::task::yield_now().await;
+    });
+    named(&store.env(&[]))
+        .http_client(mock.clone())
+        .async_sleep(sleep)
+        .build()
+        .expect("a client")
 }
 
 fn answer(mock: &MockHttpClient) {

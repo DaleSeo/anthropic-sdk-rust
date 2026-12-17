@@ -5,8 +5,13 @@
 
 use std::{io::ErrorKind, time::Duration};
 
+use futures_util::FutureExt as _;
+
 use super::*;
-use crate::credentials::{AccessToken, profiles::StoredCredentials};
+use crate::credentials::{
+    AccessToken,
+    profiles::{StoredCredentials, lock},
+};
 
 #[test]
 fn an_unusable_file_is_refused_without_showing_its_contents() {
@@ -80,6 +85,12 @@ fn saved(token: &str) -> StoredCredentials {
     StoredCredentials::default().with_new_token(&AccessToken::new(token), None)
 }
 
+fn save(credentials: &StoredCredentials, path: &Path) {
+    let lock = lock(path, &InstantSleep::new()).now_or_never();
+    let saved = credentials.save_if(path, &lock.expect("no wait"), || Ok(true));
+    saved.expect("saved");
+}
+
 #[test]
 fn a_token_is_saved_in_the_shared_format() {
     let store = Store::new();
@@ -88,7 +99,7 @@ fn a_token_is_saved_in_the_shared_format() {
     let token = AccessToken::new("s3cret").expires_at(expiry);
     let credentials = StoredCredentials::default().with_new_token(&token, None);
     assert!(!format!("{credentials:?}").contains("s3cret"));
-    credentials.save_if(&path, || Ok(true)).expect("saved");
+    save(&credentials, &path);
     assert_eq!(
         json_in(&path),
         json!({
@@ -124,7 +135,7 @@ fn fields_that_the_client_does_not_read_are_kept_whatever_their_type() {
     });
     let path = store.write("p.json", &file);
     let loaded = StoredCredentials::load(&path).expect("credentials");
-    loaded.save_if(&path, || Ok(true)).expect("saved");
+    save(&loaded, &path);
     assert_eq!(json_in(&path), file);
 }
 
@@ -135,7 +146,7 @@ fn a_link_is_replaced_rather_than_written_through() {
     let keys = store.write("keys", "ssh-ed25519 AAAA");
     let link = store.path("cache.json");
     std::os::unix::fs::symlink(&keys, &link).expect("a link");
-    saved("t").save_if(&link, || Ok(true)).expect("saved");
+    save(&saved("t"), &link);
     assert_eq!(fs::read_to_string(&keys).expect("it"), "ssh-ed25519 AAAA");
     assert_eq!(json_in(&link)["access_token"], "t");
 }
@@ -145,6 +156,6 @@ fn a_file_that_cannot_be_locked_is_still_saved() {
     let store = Store::new();
     let path = store.path("p.json");
     fs::create_dir(store.path("p.json.lock")).expect("a directory");
-    saved("t").save_if(&path, || Ok(true)).expect("saved");
+    save(&saved("t"), &path);
     assert_eq!(json_in(&path)["access_token"], "t");
 }

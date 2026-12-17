@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::{
     config::{UnknownEntries, non_blank},
-    files::{self, Access},
+    files::{self, Access, Lock},
 };
 use crate::{
     credentials::{AccessToken, TokenRequest, cache::REFRESH_BLOCKING, with_path},
@@ -71,17 +71,18 @@ impl StoredCredentials {
     }
 
     /// Saves the credentials if `unchanged` returns true. `unchanged` reads the file at `path`
-    /// under the file's lock, when the new contents are ready to replace it.
+    /// when the new contents are ready to replace it. `lock` is the lock of `path`.
     pub(crate) fn save_if(
         &self,
         path: &Path,
+        lock: &Lock,
         unchanged: impl FnOnce() -> io::Result<bool>,
     ) -> io::Result<()> {
         let mut stored = self.clone();
         stored.version.get_or_insert_with(|| super::VERSION.into());
         stored.kind = Some(TYPE.to_owned());
         let text = serde_json::to_vec_pretty(&stored)?;
-        files::write_if(path, &text, unchanged)
+        files::write_if(path, &text, lock, unchanged)
     }
 
     /// Returns the refresh token, which is empty if there is none.

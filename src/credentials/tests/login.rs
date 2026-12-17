@@ -709,22 +709,35 @@ async fn a_refresh_waits_for_a_program_that_holds_the_lock_of_the_file() {
         let store = Arc::new(Store::new());
         let mock = MockHttpClient::new();
         store.login(0);
-        let other = issue_while_locked(&mock, &store, "renewed", move |store| {
+        let client = client_beside_lock_holder(&store, &mock, move |store| {
             if signed_in {
                 store.tokens("of a new login", "refresh-3", 3600);
             } else {
                 fs::remove_file(store.path("credentials/default.json")).expect("signed out");
             }
         });
+        issue(&mock, "renewed");
         answer(&mock);
-        ask(&store.client(&mock)).await.expect("an answer");
-        other.join().expect("the other program");
+        ask(&client).await.expect("an answer");
         assert_eq!(last_token(&mock).as_deref(), Some("renewed"));
         assert_eq!(credentials_files(&store), expected_files(signed_in));
         if signed_in {
             assert_eq!(store.credentials()["refresh_token"], "refresh-3");
         }
     }
+}
+
+#[tokio::test]
+async fn a_refresh_is_saved_without_the_lock_that_a_program_does_not_release() {
+    let store = Store::new();
+    let mock = MockHttpClient::new();
+    store.login(0);
+    let lock = fs::File::create(store.path("credentials/default.json.lock")).expect("a file");
+    lock.lock().expect("a lock");
+    issue(&mock, "renewed");
+    answer(&mock);
+    ask(&store.client(&mock)).await.expect("an answer");
+    assert_eq!(store.credentials()["refresh_token"], "refresh-of-renewed");
 }
 
 fn credentials_files(store: &Store) -> Vec<String> {
