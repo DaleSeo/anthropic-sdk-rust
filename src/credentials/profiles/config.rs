@@ -30,7 +30,6 @@ use crate::{
 #[derive(Clone, Deserialize)]
 #[non_exhaustive]
 pub struct ProfileConfig {
-    pub(super) version: Option<String>,
     /// How to authenticate.
     pub authentication: Authentication,
     /// The base URL of the API, if not the default. Requests for tokens always go to this URL if it
@@ -56,7 +55,6 @@ impl ProfileConfig {
     #[must_use]
     pub fn new(authentication: impl Into<Authentication>) -> Self {
         Self {
-            version: None,
             authentication: authentication.into(),
             base_url: None,
             organization_id: None,
