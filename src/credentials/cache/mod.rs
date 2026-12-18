@@ -221,17 +221,20 @@ impl TokenCache {
         Ok(token)
     }
 
-    /// Calls the source for one request. Only the request's deadline limits a platform's provider.
+    /// Calls the user's own token or key function, and gives up after two minutes. Only the
+    /// request's deadline limits a platform's provider.
+    /// Logins never come here: they refresh in `new_refresh`, which waits longer.
     async fn fetch_own(&self, request: TokenRequest) -> Answer {
         if matches!(self.scope, Scope::PlatformKeys) {
             return fetch(&self.source, request).await;
         }
         let sleep = request.client().async_sleep();
-        with_deadline(fetch(&self.source, request), &sleep, REFRESH_TIMEOUT)
+        let call = with_deadline(fetch(&self.source, request), &sleep, REFRESH_TIMEOUT);
+        // Boxed, because rustc refuses a program whose futures are nested too deeply, and this one is
+        // inside the future of every call.
+        Box::pin(call)
             .await
-            .unwrap_or_else(|DeadlinePassed| {
-                Err(Arc::new(CallError::attempt_timeout("", REFRESH_TIMEOUT)) as _)
-            })
+            .unwrap_or_else(|DeadlinePassed| Err(timed_out(REFRESH_TIMEOUT)))
     }
 
     /// Returns the current token, or waits for a refresh.
@@ -325,7 +328,7 @@ impl TokenCache {
             let answer = match with_deadline(call, &sleep, limit).await {
                 Ok(Ok(answer)) => answer,
                 Ok(Err(_panic)) => return Outcome::Panicked,
-                Err(DeadlinePassed) => Err(Arc::new(CallError::attempt_timeout("", limit)) as _),
+                Err(DeadlinePassed) => Err(timed_out(limit)),
             };
             if let Ok(token) = &answer
                 && let Some(cache) = running.0.upgrade()
@@ -435,6 +438,10 @@ async fn fetch(source: &SharedCredentials, request: TokenRequest) -> Answer {
         .and_then(AccessToken::validated)
         .map(Arc::new)
         .map_err(SharedError::from)
+}
+
+fn timed_out(limit: Duration) -> SharedError {
+    Arc::new(CallError::attempt_timeout("", limit))
 }
 
 /// Whether the token is valid for longer than `time`.
