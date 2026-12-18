@@ -9,7 +9,7 @@ use super::{Client, ROUTES, Vertex};
 use crate::{
     CallError, ConfigError,
     client::{HostSettings, Sealed},
-    dispatch::{add_to_header, path_segment},
+    dispatch::{add_to_header, path_segment, validate_base_url},
     error::{Detail, RequestError},
     host::{Adapter, BoxFuture, BuildContext, Host, PlatformConfig, Request},
     platforms::{
@@ -62,9 +62,13 @@ impl PlatformConfig for GooglePlatform<Vertex> {
         })?;
         let region_segment = segment("region", region)?;
         let project = self.project("no project was given; call `project` on the builder, or set ANTHROPIC_VERTEX_PROJECT_ID and use `from_env`")?;
-        let base_url = match context.base_url.or(self.env.base_url.as_deref()) {
-            Some(base_url) => base_url.to_owned(),
-            None => match host_label("region", region)? {
+        let base_url = match (context.base_url, self.env.base_url.as_deref()) {
+            (Some(base_url), _) => base_url.to_owned(),
+            (None, Some(base_url)) => {
+                validate_base_url(base_url, "ANTHROPIC_VERTEX_BASE_URL")?;
+                base_url.to_owned()
+            }
+            (None, None) => match host_label("region", region)? {
                 "global" => "https://aiplatform.googleapis.com/v1".to_owned(),
                 "us" | "eu" => format!("https://aiplatform.{region}.rep.googleapis.com/v1"),
                 _ => format!("https://{region}-aiplatform.googleapis.com/v1"),

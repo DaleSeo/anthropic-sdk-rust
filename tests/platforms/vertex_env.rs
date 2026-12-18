@@ -100,6 +100,17 @@ fn a_base_url_from_the_environment_loses_its_version_before_its_query() {
 }
 
 #[test]
+fn an_invalid_variable_is_named() {
+    let variable = ("ANTHROPIC_VERTEX_BASE_URL", "env.test/v1");
+    in_env(&[variable], async || {
+        let error = build_error(builder());
+        assert_says(&error, &["ANTHROPIC_VERTEX_BASE_URL", "env.test/v1"]);
+        let (client, _) = mocked(builder().base_url("https://code.test"));
+        assert_eq!(client.base_url(), "https://code.test");
+    });
+}
+
+#[test]
 fn builder_ignores_the_environment() {
     in_env(&[("CLOUD_ML_REGION", "global")], async || {
         assert_says(&build_error(vertex::Client::builder()), &["region"]);
