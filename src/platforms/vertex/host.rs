@@ -9,7 +9,7 @@ use super::{Client, ROUTES, Vertex};
 use crate::{
     CallError, ConfigError,
     client::{HostSettings, Sealed},
-    dispatch::{add_to_header, path_segment, validate_base_url},
+    dispatch::{add_to_header, path_segment, validate_base_url_with_original},
     error::{Detail, RequestError},
     host::{Adapter, BoxFuture, BuildContext, Host, PlatformConfig, Request},
     platforms::{
@@ -62,13 +62,14 @@ impl PlatformConfig for GooglePlatform<Vertex> {
         })?;
         let region_segment = segment("region", region)?;
         let project = self.project("no project was given; call `project` on the builder, or set ANTHROPIC_VERTEX_PROJECT_ID and use `from_env`")?;
-        let base_url = match (context.base_url, self.env.base_url.as_deref()) {
-            (Some(base_url), _) => base_url.to_owned(),
-            (None, Some(base_url)) => {
-                validate_base_url(base_url, "ANTHROPIC_VERTEX_BASE_URL")?;
-                base_url.to_owned()
-            }
-            (None, None) => match host_label("region", region)? {
+        let env_base_url = self
+            .env
+            .base_url
+            .as_deref()
+            .filter(|_| context.base_url.is_none());
+        let base_url = match context.base_url.or(env_base_url) {
+            Some(base_url) => base_url.to_owned(),
+            None => match host_label("region", region)? {
                 "global" => "https://aiplatform.googleapis.com/v1".to_owned(),
                 "us" | "eu" => format!("https://aiplatform.{region}.rep.googleapis.com/v1"),
                 _ => format!("https://{region}-aiplatform.googleapis.com/v1"),
@@ -98,6 +99,13 @@ impl PlatformConfig for GooglePlatform<Vertex> {
             project,
             auth: self.credential(context)?,
         };
+        if let Some(original) = env_base_url {
+            validate_base_url_with_original(
+                root.trim_end_matches('/'),
+                "ANTHROPIC_VERTEX_BASE_URL",
+                original,
+            )?;
+        }
         let host = Host::new("vertex", "AnthropicVertex", base_url, settings);
         Ok(host
             .extension(GenAiProvider("gcp.vertex_ai"))
