@@ -22,6 +22,7 @@ use crate::{common::logs::logged, profiles::fixtures::*};
 #[test]
 fn a_profile_deserializes_from_its_file() {
     let config: ProfileConfig = serde_json::from_value(json!({
+        "version": 2,
         "authentication": {
             "type": "oidc_federation",
             "federation_rule_id": "fdrl_1",
@@ -125,6 +126,18 @@ fn an_invalid_profile_is_invalid_data() {
     let error = files.dir().load("p").expect_err("no type");
     assert_eq!(error.kind(), ErrorKind::InvalidData);
     assert!(error.to_string().contains("`type`"), "{error}");
+}
+
+#[test]
+fn a_version_that_is_no_string_or_number_makes_a_profile_invalid() {
+    let files = Files::new();
+    for version in [json!(true), json!(["2.0"]), json!({ "major": 2 })] {
+        let profile = json!({ "version": version, "authentication": { "type": "user_oauth" } });
+        files.write("configs/p.json", &profile.to_string());
+        let error = files.dir().load("p").expect_err("no version");
+        assert_eq!(error.kind(), ErrorKind::InvalidData, "{version}");
+        assert!(error.to_string().contains("version"), "{error}");
+    }
 }
 
 #[test]

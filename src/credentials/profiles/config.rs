@@ -16,6 +16,8 @@ use crate::{
 /// workspace to use.
 ///
 /// It deserializes from the format of a profile file, `configs/<name>.json` in a [`ConfigDir`].
+/// Deserializing it does not check the file's `version` entry. [`ConfigDir::load`] does, and fails
+/// for a file of a later major version.
 ///
 /// ```
 /// use anthropic::credentials::profiles::{IdentityTokenSource, OidcFederation, ProfileConfig};
